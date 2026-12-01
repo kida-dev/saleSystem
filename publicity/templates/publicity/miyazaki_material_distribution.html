@@ -133,7 +133,7 @@
         .purpose-grid {
             display: grid;
             grid-template-columns:
-                repeat(2, minmax(0, 1fr));
+                repeat(3, minmax(0, 1fr));
             gap: 16px;
         }
 
@@ -546,10 +546,30 @@
 
             </a>
 
+            <a href="?purpose=attended" class="purpose-card {% if selected_purpose == 'attended' %}active{% endif %}">
+                <span class="purpose-badge">Excelから抽出</span>
+                <h3>オープンスクール参加校</h3>
+                <p>来場済みの生徒の所属中学校を抽出し、参加証明書送付用の宛名シールを作成します。</p>
+            </a>
         </div>
 
     </section>
 
+
+    {% if selected_purpose == 'attended' %}
+    <section class="card">
+        <h2>参加者Excelの読み込み</h2>
+        <form method="post" enctype="multipart/form-data" action="?purpose=attended">
+            {% csrf_token %}
+            <input type="file" name="attendance_file" accept=".xlsx" required>
+            <button class="button button-primary" type="submit">参加校を抽出</button>
+        </form>
+        {% for message in messages %}<p role="alert">{{ message }}</p>{% endfor %}
+        {% if attendance_loaded %}<p>抽出済み。別のExcelを読み込むと対象校が更新されます。</p>{% endif %}
+        {% if address_missing %}<p role="alert" style="color:#a22">郵便番号・住所の要確認校：{{ address_missing }}校。対象校からは除外しません。空欄は手書き等で補ってください。</p>{% endif %}
+        {% if attendance_missing %}<p role="alert">学校名が空欄の来場済みデータが {{ attendance_missing }} 件あります。Excelを確認してください。</p>{% endif %}
+    </section>
+    {% endif %}
 
     <!-- ==========================================
          2. 地域
@@ -558,9 +578,10 @@
     <section class="card">
 
         <h2>
-            2. 地域を絞り込む
+            {% if selected_purpose == "attended" %}2. 学校名で検索{% else %}2. 地域を絞り込む{% endif %}
         </h2>
 
+        {% if selected_purpose != "attended" %}
         <div class="area-buttons">
 
 
@@ -662,7 +683,7 @@
 
             <!-- prospectiveだけ県内外を表示 -->
 
-            {% if selected_purpose == "prospective" %}
+            {% if selected_purpose != "open_school" %}
 
                 <a
                     href="?purpose={{ selected_purpose }}&area=miyazaki"
@@ -693,6 +714,7 @@
         </div>
 
 
+        {% endif %}
         <!-- 検索 -->
 
         <form method="get">
@@ -715,7 +737,7 @@
                     type="text"
                     name="q"
                     value="{{ keyword }}"
-                    placeholder="学校名・市町村・都道府県で検索"
+                    placeholder="{% if selected_purpose == 'attended' %}学校名で検索{% else %}学校名・市町村・都道府県で検索{% endif %}"
                 >
 
                 <button
@@ -748,6 +770,8 @@
 
             </div>
 
+        {% elif selected_purpose == "attended" %}
+            <div class="description-box">オープンスクール参加校：現在の条件に該当する学校は <strong>{{ school_count }}校</strong> です。</div>
         {% else %}
 
             <div class="description-box">
@@ -831,6 +855,7 @@
                             選択
                         </th>
 
+                        {% if selected_purpose != "attended" %}
                         <th>
                             都道府県
                         </th>
@@ -839,11 +864,12 @@
                             市町村
                         </th>
 
+                        {% endif %}
                         <th>
                             中学校
                         </th>
 
-                        {% if selected_purpose == "prospective" %}
+                        {% if selected_purpose == "attended" %}<th>参加生徒数</th><th>郵便番号・住所</th>{% elif selected_purpose == "prospective" %}
 
                             <th>
                                 募集対象生徒
@@ -873,6 +899,7 @@
                             </td>
 
 
+                            {% if selected_purpose != "attended" %}
                             <td class="center">
 
                                 {{ school.prefecture|default:"-" }}
@@ -887,6 +914,7 @@
                             </td>
 
 
+                            {% endif %}
                             <td class="school-name">
 
                                 {{ school.name }}
@@ -894,7 +922,7 @@
                             </td>
 
 
-                            {% if selected_purpose == "prospective" %}
+                            {% if selected_purpose == "attended" %}<td class="center">{{ school.attendance_count }}名</td><td>{{ school.postal_code|default:"―" }}<br>{{ school.address|default:"―" }}{% if school.address_status != "確認済み" %}<br><span style="color:#a22">{{ school.address_status }}</span>{% endif %}</td>{% elif selected_purpose == "prospective" %}
 
                                 <td class="center">
 
@@ -932,7 +960,9 @@
 
                             <td
                                 colspan="
-                                    {% if selected_purpose == 'prospective' %}
+                                    {% if selected_purpose == 'attended' %}
+                                        4
+                                    {% elif selected_purpose == 'prospective' %}
                                         5
                                     {% else %}
                                         4
@@ -980,6 +1010,7 @@
 
         </div>
 
+        {% if selected_purpose != 'attended' %}
         <label
             style="
                 display: flex;
@@ -1006,6 +1037,7 @@
             （レターパック等）
 
         </label>
+        {% endif %}
 
 
         <button
@@ -1285,6 +1317,8 @@ document.addEventListener(
                         );
 
                     }
+
+                    params.append("purpose", "{{ selected_purpose|escapejs }}");
 
                     const url =
                         "{% url 'publicity:label_pdf' %}"

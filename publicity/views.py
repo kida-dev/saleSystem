@@ -261,6 +261,74 @@ def label_select(request):
 # 宮崎県内 資料配布管理
 # ============================================================
 
+def _open_school_attendance(file):
+    from openpyxl import load_workbook
+    import unicodedata
+    def norm(value):
+        return "".join(unicodedata.normalize("NFKC", str(value or "")).split())
+    if not file or not file.name.lower().endswith(".xlsx") or file.size > 10 * 1024 * 1024:
+        raise ValueError("10MB以下のxlsxファイルを選択してください。")
+    book = load_workbook(file, read_only=True, data_only=True)
+    try:
+        rows = iter(book.active.values)
+        headers = [norm(x) for x in next(rows, ())]
+        if "中学校" not in headers or "来場" not in headers:
+            raise ValueError("中学校・来場の列が見つかりません。")
+        name_col = headers.index("中学校")
+        attendance_col = headers.index("来場")
+        student_col = headers.index("プラスシードID") if "プラスシードID" in headers else None
+        groups = {}
+        missing = 0
+        for index, row in enumerate(rows):
+            if norm(row[attendance_col]) != "来場済み":
+                continue
+            name = str(row[name_col] or "").strip()
+            key = norm(name)
+            if not key:
+                missing += 1
+                continue
+            # 令和8年4月の西都市中学校再編：送付先を統一してから重複排除
+            if key in {"西都市立" + n + "中学校" for n in ("妻", "穂北", "都於郡", "三納", "三財", "西都")}:
+                name = "西都市立西都中学校"
+                key = norm(name)
+            group = groups.setdefault(key, {"name": name, "students": set()})
+            student = norm(row[student_col]) if student_col is not None else ""
+            group["students"].add(("id", student) if student else ("row", index))
+        schools = [{"id": i, "name": group["name"], "attendance_count": len(group["students"])}
+                   for i, (_, group) in enumerate(sorted(groups.items()), 1)]
+        return schools, missing
+    finally:
+        book.close()
+
+
+def _attendance_school_addresses(schools):
+    """Excelの対象校を維持し、学校名が一意に一致する場合だけ住所を補完する。"""
+    import unicodedata
+
+    def norm(value):
+        return "".join(unicodedata.normalize("NFKC", str(value or "")).split()).casefold()
+
+    wanted = {norm(school["name"]) for school in schools}
+    matches = {}
+    for row in JuniorHighSchool.objects.filter(is_active=True).values(
+        "name", "official_postal_code", "official_address", "address"
+    ).iterator():
+        key = norm(row["name"])
+        if key in wanted:
+            matches.setdefault(key, []).append(row)
+    result = []
+    for school in schools:
+        candidates = matches.get(norm(school["name"]), [])
+        row = candidates[0] if len(candidates) == 1 else {}
+        postal = (row.get("official_postal_code") or "").replace("〒", "").strip()
+        address = (row.get("official_address") or row.get("address") or "").strip()
+        status = ("複数候補・要確認" if len(candidates) > 1 else
+                  "未照合・要確認" if not candidates else
+                  "住所情報不足・要確認" if not postal or not address else "確認済み")
+        result.append(dict(school, postal_code=postal, address=address, address_status=status))
+    return result
+
+
 @publicity_admin_required
 def miyazaki_material_distribution(request):
     """
@@ -276,6 +344,18 @@ def miyazaki_material_distribution(request):
             → ProspectiveStudent が1名以上いる中学校
     """
 
+    if request.method == "POST":
+        request.session.pop("open_school_attendance", None)
+        try:
+            schools, missing = _open_school_attendance(request.FILES.get("attendance_file"))
+            request.session["open_school_attendance"] = {"schools": schools, "missing": missing}
+        except ValueError as exc:
+            messages.error(request, str(exc))
+        except Exception:
+            messages.error(request, "Excelを読み込めませんでした。ファイル形式を確認してください。")
+        return redirect(request.path + "?purpose=attended")
+
+    attendance = request.session.get("open_school_attendance", {})
     # ========================================================
     # GET条件
     # ========================================================
@@ -305,8 +385,24 @@ def miyazaki_material_distribution(request):
     if purpose not in {
         "open_school",
         "prospective",
+        "attended",
     }:
         purpose = "open_school"
+
+    if purpose == "attended":
+        import unicodedata
+        def normalized(value):
+            return "".join(unicodedata.normalize("NFKC", value).split()).casefold()
+        all_schools = _attendance_school_addresses(attendance.get("schools", []))
+        school_list = [school for school in all_schools
+                       if normalized(keyword) in normalized(school["name"])]
+        return render(request, "publicity/miyazaki_material_distribution.html", {
+            "schools": school_list, "selected_purpose": purpose, "selected_area": "",
+            "keyword": keyword, "school_count": len(school_list),
+            "attendance_loaded": "schools" in attendance,
+            "attendance_missing": attendance.get("missing", 0),
+            "address_missing": sum(s["address_status"] != "確認済み" for s in all_schools),
+        })
 
     # ========================================================
     # 基本QuerySet
@@ -536,6 +632,8 @@ def miyazaki_material_distribution(request):
     context = {
 
         "schools": school_list,
+        "attendance_loaded": bool(attendance),
+        "attendance_unmatched": attendance.get("unmatched", []),
 
         "selected_purpose": purpose,
 
@@ -579,11 +677,24 @@ def label_pdf(request):
         == "1"
     )
 
+    attended = request.GET.get("purpose") == "attended"
+    if attended:
+        from types import SimpleNamespace
+        allowed = {str(school["id"]): school for school in request.session.get("open_school_attendance", {}).get("schools", [])}
+        if not school_ids or any(x not in allowed for x in school_ids):
+            return HttpResponse("参加校を1校以上選択してください。", status=400)
+        selected = set(school_ids)
+        schools = [SimpleNamespace(**school) for school in _attendance_school_addresses(
+            [school for key, school in allowed.items() if key in selected])] 
+        show_tel = False
+
     # ========================================================
     # 対象中学校
     # ========================================================
 
-    if school_ids:
+    if attended:
+        pass
+    elif school_ids:
 
         schools = (
             JuniorHighSchool.objects
@@ -733,6 +844,48 @@ def label_pdf(request):
         # 郵便番号
         # ====================================================
 
+        if attended:
+            font = "IPAexMincho"
+            width = label_width - 12 * mm
+
+            def fitted(text, baseline, size, right=False):
+                while pdfmetrics.stringWidth(text, font, size) > width and size > 1:
+                    size -= 0.25
+                p.setFont(font, size)
+                if right:
+                    p.drawRightString(text_x + width, baseline, text)
+                else:
+                    p.drawString(text_x, baseline, text)
+
+            fitted("〒" + school.postal_code if school.postal_code else "", text_y, 8)
+            address = " ".join(school.address.split())
+            lines = [""]
+            for char in address:
+                if pdfmetrics.stringWidth(lines[-1] + char, font, 8) > width:
+                    lines.append("")
+                lines[-1] += char
+            fitted(lines[0], text_y - 5 * mm, 8)
+            if len(lines) > 1:
+                fitted("".join(lines[1:]), text_y - 9 * mm, 8)
+            fitted(school.name, text_y - 15 * mm, 11)
+            fitted("学校長　様", text_y - 22 * mm, 10)
+            notice = "オープンスクール参加証明書在中"
+            p.saveState()
+            p.setFillColor(colors.red)
+            p.setStrokeColor(colors.red)
+            p.setLineWidth(0.6)
+            p.setFont(font, 9)
+            baseline = text_y - 29 * mm
+            notice_width = pdfmetrics.stringWidth(notice, font, 9)
+            p.rect(text_x - 1 * mm, baseline - 1.5 * mm,
+                   notice_width + 2 * mm, 5 * mm, stroke=1, fill=0)
+            p.drawString(text_x, baseline, notice)
+            p.restoreState()
+            label_index += 1
+            if label_index % labels_per_page == 0:
+                p.showPage()
+            continue
+
         postal_code = (
             school.official_postal_code
             or ""
@@ -826,7 +979,12 @@ def label_pdf(request):
         # show_tel=1 の場合のみ表示
         # ====================================================
 
-        if (
+        if attended:
+            p.setFillColor(colors.red)
+            p.setFont("IPAexMincho", 9)
+            p.drawString(text_x, text_y - 30 * mm, "オープンスクール参加証明書在中")
+            p.setFillColor(colors.black)
+        elif (
             show_tel
             and school.tel
         ):
