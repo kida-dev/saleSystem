@@ -7,6 +7,10 @@ app_name = "documents"
 
 
 urlpatterns = [
+    path("travel/<int:pk>/expense/audit-pdf/", views.travel_expense_audit_pdf, name="travel_expense_audit_pdf"),
+    path("travel/expense/sample-pdf/", views.travel_expense_pdf_sample, name="travel_expense_pdf_sample"),
+    path("travel/<int:pk>/expense/payment-email-preview/", views.travel_payment_email_preview, name="travel_payment_email_preview"),
+
     # ---------------------------------
     # 校内文書・回覧 TOP
     # ---------------------------------

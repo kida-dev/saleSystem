@@ -84,6 +84,7 @@ def _actor(user):
 def build_audit_pdf(buffer, *, report, settlement, items, final):
     order=report.travel_order
     oh=[]
+    ph=[]
     for s in order.approval_steps.select_related('approver').order_by('step_order'):
         oh.append([_dt(s.approved_at),s.approver.name,s.get_status_display()])
     for s in report.office_checks.select_related('checker').order_by('step_order'):
