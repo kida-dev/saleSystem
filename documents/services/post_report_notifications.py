@@ -8,7 +8,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import escape
 
-from documents.models import TravelPostReportNotification
+from documents.models import TravelPostReportNotification, TravelExpenseSettlement
 from .travel_notifications import _send_with_gmail_api, PUBLIC_BASE_URL
 
 logger = logging.getLogger(__name__)
@@ -24,6 +24,14 @@ def queue_post_report_notification(*, report, notification_type, recipient_teach
         raise ValueError("不明な復命書通知種別です。")
     email = (recipient_teacher.user.email or "").strip() if recipient_teacher and recipient_teacher.user_id else ""
     name = recipient_teacher.name if recipient_teacher else ""
+    settlement = None
+    if notification_type == "completed":
+        settlement = TravelExpenseSettlement.objects.filter(report=report, finalized_at__isnull=False, saved_at__isnull=False).first()
+        if report.status == "approved" and settlement:
+            subjects["completed"] = "【小林西高等学校】復命書承認完了・出張旅費振込予定のお知らせ"
+        existing = report.notifications.filter(notification_type="completed", status__in=["queued", "sent"]).first()
+        if existing:
+            return existing
     record = TravelPostReportNotification.objects.create(
         report=report, notification_type=notification_type, recipient_email=email,
         recipient_name=name, subject=subjects[notification_type],
@@ -62,6 +70,12 @@ def queue_post_report_notification(*, report, notification_type, recipient_teach
             f"{reason_html}<p><a href='{escape(detail_url)}'>復命書を確認する →</a></p>"
             "<small>※このメールは教務支援システムから自動送信されています。</small>"
             "</div></body></html>")
+
+    if notification_type == "completed" and report.status == "approved" and settlement:
+        from .travel_payment_notice import build_payment_notice
+        _, body = build_payment_notice(report=report, settlement=settlement)
+        body += f"\\n\\n復命書を確認する：{detail_url}"
+        html = "<html lang='ja'><body><div style='white-space:pre-wrap'>" + escape(body) + "</div></body></html>"
 
     def send_after_commit():
         try:

@@ -29,7 +29,7 @@ from .models import (
     TravelPostReportOfficeCheck,
     TravelPostReportHistory,
     TravelPostReportAttachment,
-    TravelExpenseSettlement, TravelExpenseItem, TravelExpenseHistory,
+    TravelExpenseSettlement, TravelExpenseItem, TravelExpenseHistory, TravelPostReportNotification,
 )
 
 
@@ -1225,7 +1225,7 @@ def travel_post_report_review(request, pk):
         key=lambda item: item["order"],
     )
     owner = order.created_by_id == request.user.pk or order.responsible_teacher.user_id == request.user.pk
-    reviewer = bool(teacher and any(s.checker_id == teacher.pk for s in office) or teacher and any(s.approver_id == teacher.pk for s in management))
+    reviewer = bool(teacher and (any(s.checker_id == teacher.pk for s in office) or any(s.approver_id == teacher.pk for s in management) or order.approval_steps.filter(approver=teacher).exists()))
     admin = request.user.is_superuser or bool(teacher and teacher.role == "system_admin")
     if not (owner or reviewer or admin):
         return HttpResponseForbidden("この報告書を閲覧する権限がありません。")
@@ -1433,15 +1433,20 @@ def travel_expense_settlement(request, pk):
     active = next((x for x in office_steps if x.status == "pending"), None)
     can_edit = bool(teacher and report.status == "circulating" and active and active.checker_id == teacher.pk and not (settlement and settlement.finalized_at))
     can_change_date = bool(teacher and settlement and report.status == "approved" and teacher.employee_number in (4, 5))
+    preview_mode = bool(is_admin_readonly and request.GET.get("preview") == "1")
     return render(request, "documents/travel_expense_settlement.html", {
-        "report": report, "order": report.travel_order, "settlement": settlement,
-        "items": settlement.items.all() if settlement else [],
+        "report": report, "order": report.travel_order, "settlement": None if preview_mode else settlement,
+        "items": [] if preview_mode else (settlement.items.all() if settlement else []),
         "sources": TravelExpenseSettlement.SOURCE_CHOICES,
         "categories": TravelExpenseItem.CATEGORY_CHOICES,
         "can_edit": can_edit, "can_finalize": bool(can_edit and teacher and teacher.employee_number == 4 and settlement and settlement.saved_at),
         "is_admin_readonly": is_admin_readonly,
+        "preview_mode": preview_mode,
         "can_change_date": can_change_date,
-        "histories": settlement.histories.select_related("actor")[:20] if settlement else [],
+        "can_send_completion": bool(teacher and report.status == "approved"),
+        "completion_notifications": report.notifications.filter(notification_type="completed").order_by("-created_at")[:10] if teacher else [],
+
+        "histories": [] if preview_mode else (settlement.histories.select_related("actor")[:20] if settlement else []),
     })
 
 
@@ -1452,13 +1457,21 @@ def travel_expense_settlement_action(request, pk):
     from django.core.exceptions import ValidationError
     from django.utils.dateparse import parse_date
     action = request.POST.get("action")
-    if action not in ("save", "finalize", "change_date"):
+    if action not in ("save", "finalize", "change_date", "send_completion"):
         return HttpResponseBadRequest("不正な操作です。")
     with transaction.atomic():
         report = get_object_or_404(TravelPostReport.objects.select_for_update(), travel_order_id=pk)
         teacher = _expense_office_teacher(request, report)
         if not teacher:
             return HttpResponseForbidden("事務室担当者のみ操作できます。")
+        if action == "send_completion":
+            if report.status != "approved":
+                return HttpResponseForbidden("最終承認後のみ通知できます。")
+            if report.notifications.filter(notification_type="completed", status__in=["queued", "sent"]).exists():
+                return HttpResponseBadRequest("送信済みまたは送信待ちです。重複送信はできません。")
+            queue_post_report_notification(report=report, notification_type="completed",
+                recipient_teacher=report.travel_order.responsible_teacher)
+            return redirect("documents:travel_expense_settlement", pk=pk)
         settlement, _ = TravelExpenseSettlement.objects.select_for_update().get_or_create(report=report)
         active = report.office_checks.filter(status="pending", checker=teacher).exists()
         editable = report.status == "circulating" and active and settlement.finalized_at is None
@@ -1541,3 +1554,74 @@ def travel_expense_settlement_action(request, pk):
         report.save(update_fields=["school_account_amount", "accounting_saved_at", "updated_at"])
         TravelExpenseHistory.objects.create(settlement=settlement, actor=request.user, action="saved", detail=f"支出元：{settlement.get_source_display()}、金額：{old_total}円 → {total}円、明細{count}件")
     return redirect("documents:travel_expense_settlement", pk=pk)
+
+
+# ------------------------------------------------------------
+# 県提出・監査用帳票：事務室の担当者のみ正式出力
+# ------------------------------------------------------------
+@login_required
+def travel_expense_audit_pdf(request, pk):
+    from io import BytesIO
+    from django.http import HttpResponse
+    from .services.travel_expense_pdf import build_audit_pdf
+
+    report = get_object_or_404(TravelPostReport.objects.select_related(
+        "travel_order", "travel_order__responsible_teacher"), travel_order_id=pk)
+    if not _expense_office_teacher(request, report):
+        return HttpResponseForbidden("正式な旅費精算帳票は事務室担当者のみ出力できます。")
+    settlement = get_object_or_404(TravelExpenseSettlement, report=report)
+    if not settlement.saved_at:
+        return HttpResponseBadRequest("旅費精算が未保存です。")
+    is_final = bool(report.status == "approved" and settlement.finalized_at)
+    buffer = BytesIO()
+    build_audit_pdf(buffer, report=report, settlement=settlement,
+                    items=settlement.items.order_by("position", "pk"), final=is_final)
+    response = HttpResponse(buffer.getvalue(), content_type="application/pdf")
+    response["Content-Disposition"] = f'inline; filename="travel-expense-{pk}.pdf"'
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@login_required
+def travel_expense_pdf_sample(request):
+    """管理者専用。実データにアクセスしない固定サンプル。"""
+    from io import BytesIO
+    from django.http import HttpResponse
+    from .services.travel_expense_pdf import build_sample_pdf
+    if not request.user.is_superuser:
+        return HttpResponseForbidden("システム管理者のみ閲覧できます。")
+    buffer = BytesIO()
+    build_sample_pdf(buffer)
+    response = HttpResponse(buffer.getvalue(), content_type="application/pdf")
+    response["Content-Disposition"] = 'inline; filename="travel-expense-SAMPLE.pdf"'
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+@login_required
+def travel_payment_email_preview(request, pk):
+    """メールの確認のみ。送信・通知レコード作成は一切しない。"""
+    from django.http import HttpResponse
+    from django.utils.html import escape
+    from .services.travel_payment_notice import build_payment_notice
+    report = get_object_or_404(TravelPostReport.objects.select_related(
+        "travel_order", "travel_order__responsible_teacher"), travel_order_id=pk)
+    if not (_expense_office_teacher(request, report) or request.user.is_superuser):
+        return HttpResponseForbidden("この通知内容を確認する権限がありません。")
+    settlement = TravelExpenseSettlement.objects.filter(report=report).first()
+    if request.user.is_superuser and not _expense_office_teacher(request, report):
+        # superuserのプレビューには実際の会計情報を渡さない。
+        subject, body = build_payment_notice(sample=True)
+    elif settlement and settlement.saved_at:
+        subject, body = build_payment_notice(report=report, settlement=settlement)
+    else:
+        return HttpResponseBadRequest("保存済みの旅費精算がありません。")
+    return HttpResponse(
+        '<!doctype html><html lang="ja"><meta charset="utf-8"><title>振込通知プレビュー</title>'
+        '<body style="font-family:sans-serif;max-width:780px;margin:32px auto">'
+        '<h1>振込予定通知メール（送信なし）</h1>'
+        '<p style="color:#a33">プレビュー専用です。メールは送信されません。</p>'
+        f'<p><b>件名：</b>{escape(subject)}</p>'
+        f'<pre style="white-space:pre-wrap;background:#f3f6f9;padding:20px">{escape(body)}</pre>'
+        '</body></html>', content_type="text/html; charset=utf-8")
