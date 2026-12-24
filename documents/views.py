@@ -1399,11 +1399,53 @@ def travel_post_report_list(request):
                     report.progress_text = f"{person.name}の確認待ち"
                     break
 
+    # 監査用PDFの権限は実際のPDFエンドポイントと揃える。
+    # システム管理者ロールだけではなく、Djangoのsuperuserフラグで判定。
+    office_teacher = None
+    if not request.user.is_superuser:
+        office_teacher = Teacher.objects.filter(
+            user=request.user, is_active=True, employee_number__in=(4, 5)
+        ).first()
+    show_pdf_column = bool(request.user.is_superuser or office_teacher)
+    pdf_reports = own_reports + all_reports
+
+    if show_pdf_column:
+        eligible_ids = set()
+        for report in pdf_reports:
+            # 事務担当者でも、この復命書の事務確認者でなければ出力不可。
+            can_access_pdf = request.user.is_superuser or bool(
+                office_teacher and any(
+                    check.checker_id == office_teacher.pk
+                    for check in report.office_checks.all()
+                )
+            )
+            report.audit_pdf_available = can_access_pdf
+            if can_access_pdf and report.status == "approved":
+                eligible_ids.add(report.pk)
+
+        # 承認済み・保存済み・会計確定済みの帳票だけを一覧から出力。
+        # 明細や金額を読み込まず、対象IDだけを一括取得する。
+        ready_ids = set(
+            TravelExpenseSettlement.objects.filter(
+                report_id__in=eligible_ids,
+                saved_at__isnull=False,
+                finalized_at__isnull=False,
+            ).values_list("report_id", flat=True)
+        ) if eligible_ids else set()
+
+        for report in pdf_reports:
+            report.audit_pdf_ready = (
+                report.audit_pdf_available
+                and report.status == "approved"
+                and report.pk in ready_ids
+            )
+
     return render(request, "documents/travel_post_report_list.html", {
         "own_reports": own_reports,
         "pending_reports": pending_reports,
         "all_reports": all_reports,
         "is_admin": is_admin,
+        "show_pdf_column": show_pdf_column,
     })
 
 
