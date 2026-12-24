@@ -1434,6 +1434,16 @@ def travel_expense_settlement(request, pk):
     can_edit = bool(teacher and report.status == "circulating" and active and active.checker_id == teacher.pk and not (settlement and settlement.finalized_at))
     can_change_date = bool(teacher and settlement and report.status == "approved" and teacher.employee_number in (4, 5))
     preview_mode = bool(is_admin_readonly and request.GET.get("preview") == "1")
+    # 管理者も実データの帳票・メール・送信履歴を確認できるが、操作は事務のみ。
+    can_view_completion = bool(report.status == "approved" and not preview_mode)
+    completion_notifications = (
+        report.notifications.filter(notification_type="completed")
+        if can_view_completion else report.notifications.none()
+    )
+    completion_blocked = (
+        completion_notifications.filter(status__in=["queued", "sent"]).exists()
+        if can_view_completion else False
+    )
     return render(request, "documents/travel_expense_settlement.html", {
         "report": report, "order": report.travel_order, "settlement": None if preview_mode else settlement,
         "items": [] if preview_mode else (settlement.items.all() if settlement else []),
@@ -1443,8 +1453,10 @@ def travel_expense_settlement(request, pk):
         "is_admin_readonly": is_admin_readonly,
         "preview_mode": preview_mode,
         "can_change_date": can_change_date,
+        "can_view_completion": can_view_completion,
         "can_send_completion": bool(teacher and report.status == "approved"),
-        "completion_notifications": report.notifications.filter(notification_type="completed").order_by("-created_at")[:10] if teacher else [],
+        "completion_blocked": completion_blocked,
+        "completion_notifications": completion_notifications.order_by("-created_at")[:10],
 
         "histories": [] if preview_mode else (settlement.histories.select_related("actor")[:20] if settlement else []),
     })
@@ -1557,7 +1569,7 @@ def travel_expense_settlement_action(request, pk):
 
 
 # ------------------------------------------------------------
-# 県提出・監査用帳票：事務室の担当者のみ正式出力
+# 県提出・監査用帳票：事務室担当者とシステム管理者が出力
 # ------------------------------------------------------------
 @login_required
 def travel_expense_audit_pdf(request, pk):
@@ -1567,8 +1579,8 @@ def travel_expense_audit_pdf(request, pk):
 
     report = get_object_or_404(TravelPostReport.objects.select_related(
         "travel_order", "travel_order__responsible_teacher"), travel_order_id=pk)
-    if not _expense_office_teacher(request, report):
-        return HttpResponseForbidden("正式な旅費精算帳票は事務室担当者のみ出力できます。")
+    if not (request.user.is_superuser or _expense_office_teacher(request, report)):
+        return HttpResponseForbidden("旅費精算帳票は事務室担当者・システム管理者のみ出力できます。")
     settlement = get_object_or_404(TravelExpenseSettlement, report=report)
     if not settlement.saved_at:
         return HttpResponseBadRequest("旅費精算が未保存です。")
@@ -1601,27 +1613,47 @@ def travel_expense_pdf_sample(request):
 
 @login_required
 def travel_payment_email_preview(request, pk):
-    """メールの確認のみ。送信・通知レコード作成は一切しない。"""
+    """メールの閲覧専用。送信・通知レコード作成は一切しない。"""
     from django.http import HttpResponse
+    from django.urls import reverse
     from django.utils.html import escape
     from .services.travel_payment_notice import build_payment_notice
+    from .services.travel_notifications import PUBLIC_BASE_URL
+
     report = get_object_or_404(TravelPostReport.objects.select_related(
         "travel_order", "travel_order__responsible_teacher"), travel_order_id=pk)
-    if not (_expense_office_teacher(request, report) or request.user.is_superuser):
+    if not (request.user.is_superuser or _expense_office_teacher(request, report)):
         return HttpResponseForbidden("この通知内容を確認する権限がありません。")
-    settlement = TravelExpenseSettlement.objects.filter(report=report).first()
-    if request.user.is_superuser and not _expense_office_teacher(request, report):
-        # superuserのプレビューには実際の会計情報を渡さない。
+
+    sample = request.GET.get("sample") == "1"
+    if sample:
+        if not request.user.is_superuser:
+            return HttpResponseForbidden("サンプル通知はシステム管理者専用です。")
         subject, body = build_payment_notice(sample=True)
-    elif settlement and settlement.saved_at:
-        subject, body = build_payment_notice(report=report, settlement=settlement)
+        notice = "固定サンプルです。実際の金額・宛先ではありません。"
     else:
-        return HttpResponseBadRequest("保存済みの旅費精算がありません。")
-    return HttpResponse(
+        settlement = TravelExpenseSettlement.objects.filter(report=report).first()
+        if not settlement or not settlement.saved_at:
+            return HttpResponseBadRequest("保存済みの旅費精算がありません。")
+        subject, body = build_payment_notice(report=report, settlement=settlement)
+        # 実際の承認完了メールと同じ文面・本番確認リンクを表示する。
+        detail_url = PUBLIC_BASE_URL.rstrip("/") + reverse(
+            "documents:travel_post_report_review", kwargs={"pk": report.travel_order_id})
+        body += f"\n\n復命書を確認する：{detail_url}"
+        if report.status == "approved" and settlement.finalized_at:
+            notice = "保存済みの確定データから作成した振込通知のプレビューです。"
+        else:
+            notice = "最終承認・会計確定前の参考表示です。現在の金額・日付は確定通知ではありません。"
+
+    response = HttpResponse(
         '<!doctype html><html lang="ja"><meta charset="utf-8"><title>振込通知プレビュー</title>'
         '<body style="font-family:sans-serif;max-width:780px;margin:32px auto">'
         '<h1>振込予定通知メール（送信なし）</h1>'
         '<p style="color:#a33">プレビュー専用です。メールは送信されません。</p>'
+        f'<p>{escape(notice)}</p>'
         f'<p><b>件名：</b>{escape(subject)}</p>'
         f'<pre style="white-space:pre-wrap;background:#f3f6f9;padding:20px">{escape(body)}</pre>'
         '</body></html>', content_type="text/html; charset=utf-8")
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
