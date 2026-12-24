@@ -110,6 +110,7 @@ INSTALLED_APPS = [
     "top",
     "publicity",
     "documents",
+    "work_support.apps.WorkSupportConfig",
 
     # django-allauth
     "allauth",

@@ -29,6 +29,11 @@ urlpatterns = [
         "documents/",
         include("documents.urls"),
     ),
+
+    path(
+        "work-support/",
+        include("work_support.urls"),
+    ),
 ]
 
 

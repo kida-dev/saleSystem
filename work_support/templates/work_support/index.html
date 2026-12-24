@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="ja">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>業務支援 | 教務支援システム</title>
+    <style>
+        :root{--ink:#244653;--teal:#10737a;--muted:#61747b;--border:#d6e1e4;--page:#f1f5f6;--white:#fff}
+        *{box-sizing:border-box}
+        body{margin:0;background:var(--page);color:var(--ink);font:15px/1.7 "Yu Gothic","Meiryo",sans-serif}
+        header{background:#255b6d;color:white;padding:28px 22px}
+        .wrap{max-width:1120px;margin:auto}
+        header p{margin:0;font-size:13px;color:#d7e5e9}
+        h1{font-size:30px;margin:4px 0 0;line-height:1.4}
+        main{padding:24px 18px 42px}
+        .back{display:inline-block;margin-bottom:18px;color:var(--teal);font-weight:600}
+        .notice{background:#e8f1f2;border:1px solid #d0e1e3;padding:12px 16px;border-radius:8px;margin:0 0 20px;font-size:13px}
+        .grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+        .card{background:white;border:1px solid var(--border);border-radius:10px;padding:24px;box-shadow:0 2px 7px #24465308}
+        .full{grid-column:1/-1}
+        h2{font-size:21px;line-height:1.4;border-left:4px solid var(--teal);padding-left:12px;margin:0 0 12px}
+        .description,.hint{color:var(--muted);font-size:13px;margin:0 0 16px}
+        .hint{margin:8px 0 0}
+        label{font-weight:600;display:block;margin:0 0 6px}
+        .direction{display:flex;gap:10px;flex-wrap:wrap;margin:4px 0 16px}
+        .direction label{display:flex;align-items:center;gap:7px;border:1px solid var(--border);border-radius:7px;padding:9px 12px;margin:0;cursor:pointer;flex:1;min-width:160px}
+        input[type=radio]{accent-color:var(--teal)}
+        .upload{width:100%;border:1px dashed #98b4bc;border-radius:8px;background:#f8fafb;padding:15px;color:var(--ink);font:inherit}
+        input[type=file]::file-selector-button{border:1px solid #b6cbd0;background:white;border-radius:5px;color:var(--ink);padding:8px 12px;cursor:pointer;margin-right:12px;font:inherit}
+        button{font:inherit;font-weight:600;cursor:pointer}
+        .primary{background:var(--teal);border:1px solid var(--teal);color:white;border-radius:6px;padding:11px 18px;margin-top:20px}
+        .primary:disabled{opacity:.65;cursor:wait}
+        .download-status{margin:12px 0 0;padding:10px 12px;border:1px solid #d0e1e3;border-radius:6px;font-size:13px;overflow-wrap:anywhere}
+        .download-status[hidden]{display:none}
+        .download-status.working{background:#edf4f5;color:var(--ink)}
+        .download-status.success{background:#eaf5ef;border-color:#b5d8c5;color:#255e41}
+        .download-status.failed{background:#fff1ef;border-color:#dbb0aa;color:#9c2b20}
+        .download-link{display:inline-block;margin-top:5px;color:var(--teal);font-weight:600}
+        .primary:hover{background:#095e65}
+        .primary:focus-visible,.secondary:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #7cbaca;outline-offset:2px}
+        .secondary{background:white;border:1px solid #bccdd2;color:var(--ink);padding:5px 10px;border-radius:5px;white-space:nowrap;font-size:13px}
+        .secondary:disabled{opacity:.4;cursor:default}
+        .order{list-style:none;padding:0;margin:12px 0 0}
+        .order li{display:flex;align-items:center;gap:10px;border:1px solid var(--border);border-radius:6px;padding:9px 10px;margin-top:6px;background:#fff}
+        .num{font-size:13px;font-weight:700;color:var(--teal);min-width:2.2em}
+        .filename{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px}
+        .actions{display:flex;gap:4px;flex-wrap:wrap}
+        .error{background:#fff1ef;border:1px solid #dbb0aa;color:#9c2b20;padding:12px 14px;border-radius:6px;margin:0 0 18px}
+        .error strong{display:block}
+        footer{text-align:center;font-size:12px;color:#6e8189;padding:12px 20px 30px}
+        @media(max-width:740px){.grid{grid-template-columns:1fr}.card{padding:19px}.full{grid-column:auto}.direction label{flex-basis:100%}.order li{flex-wrap:wrap}.actions{margin-left:auto}}
+    </style>
+</head>
+<body>
+<header>
+    <div class="wrap">
+        <p>小林西高等学校 | 教務支援システム</p>
+        <h1>業務支援</h1>
+    </div>
+</header>
+<main class="wrap">
+    <a href="/" class="back">← 教務支援メニューに戻る</a>
+    <div class="notice">選択したファイルはサーバー上で一時処理し、データベースやクラウドストレージには保存しません。各操作の合計アップロード上限は20MBです。</div>
+    {% if error %}
+    <div class="error" role="alert"><strong>処理できませんでした</strong>{{ error }}<br>ファイルを選び直してください。</div>
+    {% endif %}
+    <div class="grid">
+        <section class="card full" id="image" aria-labelledby="image-title">
+            <h2 id="image-title">画像形式変換</h2>
+            <p class="description">HEICとJPEGを相互変換できます。複数の画像はZIPで一括ダウンロードします。</p>
+            <form method="post" enctype="multipart/form-data" action="{% url 'work_support:convert_image' %}">
+                {% csrf_token %}
+                <fieldset style="border:0;padding:0;margin:0">
+                    <legend>変換する方向</legend>
+                    <div class="direction">
+                        <label><input type="radio" name="direction" value="heic_to_jpeg" checked> HEIC → JPEG</label>
+                        <label><input type="radio" name="direction" value="jpeg_to_heic"> JPEG → HEIC</label>
+                    </div>
+                </fieldset>
+                <label for="images">画像ファイル（最大10件）</label>
+                <input class="upload" type="file" name="images" id="images" accept=".heic,.heif,image/heic,image/heif" multiple required>
+                <p class="hint">2,400万画素以下。HEICは主画像のみ変換します。元の画像は変更せず、撮影位置などの付加情報は引き継ぎません。</p>
+                <button class="primary" type="submit">変換してダウンロード</button>
+            </form>
+        </section>
+        <section class="card" id="merge" aria-labelledby="merge-title">
+            <h2 id="merge-title">PDF結合</h2>
+            <p class="description">複数のPDFを、指定した順番で1つのPDFにします。</p>
+            <form method="post" enctype="multipart/form-data" action="{% url 'work_support:merge_pdf' %}" id="merge-form">
+                {% csrf_token %}
+                <label for="pdfs">結合するPDF（2〜20件）</label>
+                <input type="file" class="upload" id="pdfs" name="pdfs" accept=".pdf,application/pdf" multiple required>
+                <p class="hint">複数回選択して追加できます。上から順に結合します。↑・↓で並べ替えられます。</p>
+                <ol id="pdf-order" class="order" aria-label="PDFの結合順"></ol>
+                <p id="merge-info" class="hint" role="status"></p>
+                <button class="primary" type="submit">結合してダウンロード</button>
+            </form>
+        </section>
+        <section class="card" id="split" aria-labelledby="split-title">
+            <h2 id="split-title">PDF分割</h2>
+            <p class="description">1つのPDFを1ページずつに分割し、ZIPでまとめてダウンロードします。</p>
+            <form method="post" enctype="multipart/form-data" action="{% url 'work_support:split_pdf' %}">
+                {% csrf_token %}
+                <label for="pdf">分割するPDF</label>
+                <input type="file" class="upload" id="pdf" name="pdf" accept=".pdf,application/pdf" required>
+                <p class="hint">ファイル名には元の名称とページ番号が付きます。</p>
+                <button class="primary" type="submit">分割してダウンロード</button>
+            </form>
+        </section>
+    </div>
+    <p class="hint">PDFは各処理あたり合計100ページまで。パスワード保護されたPDFは対象外です。電子署名のある原本は別途保管してください。</p>
+</main>
+<footer>小林西高等学校 教務支援システム</footer>
+<script>
+(() => {
+    const images = document.getElementById("images");
+    document.querySelectorAll('input[name="direction"]').forEach(radio => {
+        radio.addEventListener("change", () => {
+            images.accept = radio.value === "jpeg_to_heic"
+                ? ".jpg,.jpeg,image/jpeg" : ".heic,.heif,image/heic,image/heif";
+            images.value = "";
+        });
+    });
+
+    const input = document.getElementById("pdfs");
+    const list = document.getElementById("pdf-order");
+    const info = document.getElementById("merge-info");
+    let files = [];
+    let canReorder = false;
+    try { canReorder = !!new DataTransfer(); } catch (_) {}
+    function sync() {
+        if (!canReorder) return;
+        const transfer = new DataTransfer();
+        files.forEach(file => transfer.items.add(file));
+        input.files = transfer.files;
+    }
+    function action(label, title, disabled, onClick) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "secondary";
+        button.textContent = label;
+        button.setAttribute("aria-label", title);
+        button.disabled = disabled;
+        button.addEventListener("click", onClick);
+        return button;
+    }
+    function render() {
+        list.replaceChildren();
+        files.forEach((file, i) => {
+            const row = document.createElement("li");
+            const number = document.createElement("span");
+            number.className = "num";
+            number.textContent = String(i + 1).padStart(2, "0");
+            const name = document.createElement("span");
+            name.className = "filename";
+            name.textContent = file.name;
+            const actions = document.createElement("span");
+            actions.className = "actions";
+            actions.append(
+                action("↑", file.name + " を上へ", !canReorder || i === 0, () => move(i, -1)),
+                action("↓", file.name + " を下へ", !canReorder || i === files.length - 1, () => move(i, 1)),
+                action("削除", file.name + " を除く", !canReorder, () => {
+                    files.splice(i, 1);
+                    sync();
+                    render();
+                })
+            );
+            row.append(number, name, actions);
+            list.append(row);
+        });
+        const mb = files.reduce((total, f) => total + f.size, 0) / (1024 * 1024);
+        info.textContent = files.length ? files.length + "件 / " + mb.toFixed(2) + " MB" +
+            (canReorder ? "" : "（このブラウザでは選択順で結合）") : "";
+    }
+    function move(i, offset) {
+        const j = i + offset;
+        if (j < 0 || j >= files.length) return;
+        [files[i], files[j]] = [files[j], files[i]];
+        sync();
+        render();
+    }
+    input.addEventListener("change", () => {
+        const newlySelected = [...input.files];
+        files = canReorder ? [...files, ...newlySelected] : newlySelected;
+        sync();
+        render();
+    });
+    // FormDataをPOSTし、受け取ったデータからブラウザ内のダウンロードURLを生成する。
+    // ダウンロード時に処理用URLへGETで再アクセスしない。
+    function downloadName(disposition, fallback) {
+        let name = "";
+        const encoded = disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+        if (encoded) {
+            try { name = decodeURIComponent(encoded[1].trim().replace(/^"|"$/g, "")); }
+            catch (_) {}
+        }
+        if (!name) {
+            const plain = disposition.match(/filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]+))/i);
+            if (plain) name = (plain[1] || plain[2] || "").trim();
+        }
+        name = name.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_").trim();
+        return name || fallback;
+    }
+
+    async function errorMessage(response) {
+        const type = response.headers.get("Content-Type") || "";
+        if (response.redirected) {
+            return "ログイン状態を確認してください。画面を再読み込みしてから再実行してください。";
+        }
+        if (type.includes("text/html")) {
+            const html = new DOMParser().parseFromString(await response.text(), "text/html");
+            const error = html.querySelector(".error[role='alert']");
+            if (error) {
+                const title = error.querySelector("strong");
+                if (title) title.remove();
+                return error.textContent.trim();
+            }
+        }
+        if (response.status === 403) return "ログイン状態または利用権限を確認してください。";
+        if (response.status === 413) return "ファイルの合計サイズは20MBまでです。";
+        return "処理に失敗しました（HTTP " + response.status + "）。ファイルとログイン状態を確認してください。";
+    }
+
+    document.querySelectorAll('form[enctype="multipart/form-data"]').forEach(form => {
+        const submit = form.querySelector('button[type="submit"]');
+        const originalLabel = submit.textContent;
+        const result = document.createElement("div");
+        result.className = "download-status";
+        result.setAttribute("role", "status");
+        result.setAttribute("aria-live", "polite");
+        result.hidden = true;
+        form.append(result);
+        let inProgress = false;
+        let objectURL = null;
+
+        function show(message, kind) {
+            result.hidden = false;
+            result.className = "download-status " + kind;
+            result.textContent = message;
+        }
+
+        form.addEventListener("submit", async event => {
+            event.preventDefault();
+            if (inProgress) return;
+            const field = form.querySelector('input[type="file"]');
+            const selected = [...field.files];
+            const maximum = field.id === "images" ? 10 : field.id === "pdfs" ? 20 : 1;
+            const minimum = field.id === "pdfs" ? 2 : 1;
+            if (selected.length < minimum || selected.length > maximum) {
+                show(minimum === maximum ? "ファイルを1件選択してください。" :
+                    minimum + "〜" + maximum + "件のファイルを選択してください。", "failed");
+                return;
+            }
+            if (selected.reduce((total, f) => total + f.size, 0) > 20 * 1024 * 1024) {
+                show("ファイルの合計サイズは20MBまでです。", "failed");
+                return;
+            }
+            if (objectURL) {
+                URL.revokeObjectURL(objectURL);
+                objectURL = null;
+            }
+            // DjangoのCSRFトークンもhidden inputからFormDataに含まれる。
+            const payload = new FormData(form);
+            if (field.id === "pdfs" && canReorder) {
+                // 念のため表示上の結合順を、リクエストにも明示的に反映。
+                payload.delete(field.name);
+                files.forEach(file => payload.append(field.name, file, file.name));
+            }
+            inProgress = true;
+            submit.disabled = true;
+            submit.textContent = "処理中…";
+            form.setAttribute("aria-busy", "true");
+            show("ファイルを処理しています。しばらくお待ちください。", "working");
+            try {
+                const response = await fetch(form.action, {
+                    method: "POST",
+                    body: payload,
+                    credentials: "same-origin",
+                    cache: "no-store"
+                });
+                if (!response.ok || response.redirected) {
+                    show(await errorMessage(response), "failed");
+                    return;
+                }
+                const disposition = response.headers.get("Content-Disposition") || "";
+                const mime = (response.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+                const formats = {
+                    "application/zip": "download.zip",
+                    "application/pdf": "merged.pdf",
+                    "image/jpeg": "converted.jpg",
+                    "image/heic": "converted.heic",
+                    "image/heif": "converted.heic"
+                };
+                if (!/^attachment\b/i.test(disposition) || !Object.hasOwn(formats, mime)) {
+                    show("ファイルを受け取れませんでした。ログイン状態と処理結果を確認してください。", "failed");
+                    return;
+                }
+                const blob = await response.blob();
+                if (!blob.size) {
+                    show("出力されたファイルが空です。再実行してください。", "failed");
+                    return;
+                }
+                objectURL = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.href = objectURL;
+                link.download = downloadName(disposition, formats[mime]);
+                link.className = "download-link";
+                link.textContent = "ダウンロードできない場合はこちら";
+                show("処理が完了しました。ファイル：" + link.download, "success");
+                result.append(document.createElement("br"), link);
+                // 同じ受信済みデータへのリンクを残すため、再ダウンロードもサーバー処理不要。
+                link.click();
+            } catch (_) {
+                show("通信またはダウンロードに失敗しました。通信状態を確認して再実行してください。", "failed");
+            } finally {
+                inProgress = false;
+                submit.disabled = false;
+                submit.textContent = originalLabel;
+                form.removeAttribute("aria-busy");
+            }
+        });
+    });
+})();
+</script>
+</body>
+</html>
